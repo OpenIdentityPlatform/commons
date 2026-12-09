@@ -536,8 +536,8 @@
               </goals>
               <phase>initialize</phase>
               <configuration>
-                  <nodeVersion>v20.12.2</nodeVersion>
-                  <npmVersion>10.5.0</npmVersion>
+                  <nodeVersion>v24.24.0</nodeVersion>
+                  <npmVersion>11.21.3</npmVersion>
               </configuration>
             </execution>
             <execution>
