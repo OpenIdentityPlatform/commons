@@ -134,13 +134,14 @@
             <plugin>
                 <groupId>org.eclipse.jetty</groupId>
                 <artifactId>jetty-maven-plugin</artifactId>
-                <version>9.2.1.v20140609</version>
+                <version>11.0.26</version>
                 <configuration>
-                    <scanIntervalSeconds>2</scanIntervalSeconds>
+                    <supportedPackagings>
+                        <supportedPackaging>bundle</supportedPackaging>
+                    </supportedPackagings>
+                    <scan>2</scan>
                     <webApp>
-                        <baseResource implementation="org.eclipse.jetty.util.resource.ResourceCollection">
-                            <resourcesAsCSV>${project.build.directory}/webapp</resourcesAsCSV>
-                        </baseResource>
+                        <resourceBase>${project.build.directory}/webapp</resourceBase>
                         <contextPath>/example</contextPath>
                     </webApp>
                     <httpConnector>

@@ -36,7 +36,6 @@ import org.forgerock.json.resource.ResourceException;
 import org.forgerock.json.resource.ResourceResponse;
 import org.forgerock.json.resource.SingletonResourceProvider;
 import org.forgerock.json.resource.UpdateRequest;
-import org.forgerock.util.Reject;
 import org.forgerock.util.promise.Promise;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -70,7 +69,6 @@ final class ExampleEmailService implements SingletonResourceProvider {
         port = config.get("port").required().asString();
         username = System.getProperty("mailserver.username");
         password = System.getProperty("mailserver.password");
-        Reject.ifNull(username, password);
     }
 
     @Override
@@ -110,6 +108,10 @@ final class ExampleEmailService implements SingletonResourceProvider {
 
         if (isEmpty(messageBody)) {
             throw new BadRequestException("Field message is not specified");
+        }
+
+        if (isEmpty(username) || isEmpty(password)) {
+            throw new InternalServerErrorException("SMTP credentials are required to send email");
         }
 
         Properties props = new Properties();
