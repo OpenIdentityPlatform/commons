@@ -16,10 +16,13 @@ Then to get it running:
 
     mvn -pl :example jetty:run
 
-To test the email verification step, pass `-Dmailserver.username` and
-`-Dmailserver.password` with the credentials for your mail server.
+The demo uses `smtp.gmail.com:587` by default. To test the email verification
+step, pass `-Dmailserver.username` and `-Dmailserver.password` to `jetty:run`
+with your SMTP credentials. To use another SMTP server, update `host` and `port`
+under `mailserver` in `commons/selfservice/example/src/main/resources/config.json`,
+then rerun the build and install command above.
 
-Once the service is running you can visit this page:
+Jetty listens on localhost. Once the service is running, open the demo at
 
     http://localhost:9999/example/
 
