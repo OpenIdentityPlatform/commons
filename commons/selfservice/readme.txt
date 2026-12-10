@@ -22,6 +22,11 @@ with your SMTP credentials. To use another SMTP server, update `host` and `port`
 under `mailserver` in `commons/selfservice/example/src/main/resources/config.json`,
 then rerun the build and install command above.
 
+The SMTP server must support SMTP AUTH over STARTTLS and present a certificate
+that the JVM trusts and that matches the configured hostname. The demo starts
+without opening an SMTP connection. Email verification fails at send time with
+a plain local mail catcher that lacks these capabilities.
+
 Jetty listens on localhost. Once the service is running, open the demo at
 
     http://localhost:9999/example/
