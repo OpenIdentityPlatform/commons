@@ -42,7 +42,7 @@ require.config({
         "backgrid": "libs/backgrid.min-0.3.5-min",
         "backgrid-filter": "libs/backgrid-filter.min-0.3.7-min",
         "backgrid-paginator": "libs/backgrid-paginator.min-0.3.5-min",
-        selectize: "libs/selectize-0.12.1-min",
+        selectize: "libs/selectize-0.12.1-standalone-min",
         lodash: "libs/lodash-3.10.1-min",
         js2form: "libs/js2form-2.0-769718a",
         form2js: "libs/form2js-2.0-769718a",

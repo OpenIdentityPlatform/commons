@@ -190,6 +190,14 @@
 
         <dependency>
             <groupId>org.openidentityplatform.commons.ui.libs</groupId>
+            <artifactId>selectize</artifactId>
+            <version>0.12.1</version>
+            <classifier>standalone-min</classifier>
+            <type>js</type>
+        </dependency>
+
+        <dependency>
+            <groupId>org.openidentityplatform.commons.ui.libs</groupId>
             <artifactId>sinon</artifactId>
             <type>js</type>
         </dependency>

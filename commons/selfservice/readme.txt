@@ -7,22 +7,29 @@ More information can be found here: https://wikis.forgerock.org/confluence/displ
 
 Deploying the demo application
 ------------------------------
-First make sure it is built:
+Use JDK 11 or newer to run the example with the Jetty Maven plugin. From the
+Commons repository root, build and install the example and its dependencies:
 
-    mvn clean install
+    mvn -pl :example -am clean install
 
 Then to get it running:
 
-    mvn jetty:run -f forgerock-selfservice-example/pom.xml -Dmailserver.username=? -Dmailserver.password=?
+    mvn -pl :example jetty:run
 
-It is necessary to give values to the above properties. These properties represent:
+The demo uses `smtp.gmail.com:587` by default. To test the email verification
+step, pass `-Dmailserver.username` and `-Dmailserver.password` to `jetty:run`
+with your SMTP credentials. To use another SMTP server, update `host` and `port`
+under `mailserver` in `commons/selfservice/example/src/main/resources/config.json`,
+then rerun the build and install command above.
 
-    mailserver.username - mail server username (use your forgerock email address)
-    mailserver.password - mail server password (use your forgerock email password)
+The SMTP server must support SMTP AUTH over STARTTLS and present a certificate
+that the JVM trusts and that matches the configured hostname. The demo starts
+without opening an SMTP connection. Email verification fails at send time with
+a plain local mail catcher that lacks these capabilities.
 
-Once the service is running you can visit this page:
+Jetty listens on localhost. Once the service is running, open the demo at
 
-    http://localhost:9999/example
+    http://localhost:9999/example/
 
 First it is necessary to go through the self registration process to create some users. Once a user is created the password reset can be played with.
 

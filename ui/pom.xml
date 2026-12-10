@@ -206,6 +206,14 @@
               <groupId>org.openidentityplatform.commons.ui.libs</groupId>
               <artifactId>selectize</artifactId>
               <version>0.12.1</version>
+              <classifier>standalone-min</classifier>
+              <packaging>js</packaging>
+              <downloadUrl>https://cdnjs.cloudflare.com/ajax/libs/selectize.js/{version}/{packaging}/standalone/{artifactId}.min.{packaging}</downloadUrl>
+            </artifactItem>
+            <artifactItem>
+              <groupId>org.openidentityplatform.commons.ui.libs</groupId>
+              <artifactId>selectize</artifactId>
+              <version>0.12.1</version>
               <classifier>bootstrap3</classifier>
               <packaging>css</packaging>
               <downloadUrl>https://cdnjs.cloudflare.com/ajax/libs/selectize.js/{version}/{packaging}/{artifactId}.{classifier}.{packaging}</downloadUrl>
@@ -528,8 +536,8 @@
               </goals>
               <phase>initialize</phase>
               <configuration>
-                  <nodeVersion>v20.12.2</nodeVersion>
-                  <npmVersion>10.5.0</npmVersion>
+                  <nodeVersion>v24.24.0</nodeVersion>
+                  <npmVersion>11.21.3</npmVersion>
               </configuration>
             </execution>
             <execution>

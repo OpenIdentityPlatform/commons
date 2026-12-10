@@ -16,6 +16,13 @@
  */
 
 module.exports = function (grunt) {
+    var util = require("node:util");
+
+    // clean-css 3 calls util.isRegExp, which Node.js removed in v23.
+    if (typeof util.isRegExp !== "function") {
+        util.isRegExp = util.types.isRegExp;
+    }
+
     grunt.loadNpmTasks("grunt-contrib-less");
     grunt.loadNpmTasks('grunt-contrib-qunit');
     grunt.loadNpmTasks("grunt-contrib-requirejs");
