@@ -29,7 +29,9 @@ import org.testng.annotations.Test;
 
 import java.net.MalformedURLException;
 import java.net.URL;
+import java.security.interfaces.RSAPublicKey;
 import java.util.Date;
+import java.util.Map;
 
 import static org.mockito.BDDMockito.given;
 import static org.mockito.ArgumentMatchers.any;
@@ -37,6 +39,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.testng.Assert.assertTrue;
+import static org.testng.Assert.expectThrows;
 
 public class JWKOpenIdResolverImplTest {
 
@@ -77,6 +80,34 @@ public class JWKOpenIdResolverImplTest {
         //then
         verify(mockParser, times(2)).generateMapFromJWK(any(URL.class)); //second time when we found no id
         assertTrue(success);
+    }
+
+    @Test
+    public void testFailedRefreshPreservesPreviouslyLoadedKeys() throws Exception {
+        JWKSetParser parser = mock(JWKSetParser.class);
+        given(parser.generateMapFromJWK(mockURL))
+                .willReturn(Map.of("cached", mock(RSAPublicKey.class)))
+                .willThrow(new FailedToLoadJWKException("JWKS temporarily unavailable"));
+        JWKOpenIdResolverImpl resolver = new JWKOpenIdResolverImpl("Test", mockURL, parser);
+
+        expectThrows(FailedToLoadJWKException.class, () -> resolver.verifySignature(signedJwt("rotated")));
+        resolver.verifySignature(signedJwt("cached"));
+
+        verify(parser, times(2)).generateMapFromJWK(mockURL);
+    }
+
+    @Test
+    public void testSuccessfulRefreshReplacesPreviouslyLoadedKeys() throws Exception {
+        JWKSetParser parser = mock(JWKSetParser.class);
+        given(parser.generateMapFromJWK(mockURL))
+                .willReturn(Map.of("cached", mock(RSAPublicKey.class)))
+                .willReturn(Map.of("rotated", mock(RSAPublicKey.class)));
+        JWKOpenIdResolverImpl resolver = new JWKOpenIdResolverImpl("Test", mockURL, parser);
+
+        resolver.verifySignature(signedJwt("rotated"));
+        expectThrows(InvalidSignatureException.class, () -> resolver.verifySignature(signedJwt("cached")));
+
+        verify(parser, times(3)).generateMapFromJWK(mockURL);
     }
 
     @Test(expectedExceptions = InvalidSignatureException.class)
@@ -122,5 +153,12 @@ public class JWKOpenIdResolverImplTest {
         //then checked by exception
     }
 
-
+    private static SignedJwt signedJwt(String keyId) {
+        SignedJwt jwt = mock(SignedJwt.class);
+        JwsHeader header = mock(JwsHeader.class);
+        given(header.getKeyId()).willReturn(keyId);
+        given(jwt.getHeader()).willReturn(header);
+        given(jwt.verify(any(SigningHandler.class))).willReturn(true);
+        return jwt;
+    }
 }

@@ -12,6 +12,7 @@
 * information: "Portions copyright [year] [name of copyright owner]".
 *
 * Copyright 2014-2016 ForgeRock AS.
+* Portions Copyright 2026 3A Systems, LLC.
 */
 
 package org.forgerock.jaspi.modules.openid.resolvers;
@@ -20,7 +21,7 @@ import static org.forgerock.caf.authentication.framework.AuthenticationFramework
 
 import java.net.URL;
 import java.security.Key;
-import java.util.HashMap;
+import java.util.Collections;
 import java.util.Map;
 
 import org.forgerock.jaspi.modules.openid.exceptions.FailedToLoadJWKException;
@@ -36,12 +37,8 @@ import org.forgerock.json.jose.jws.SigningManager;
  * their public keys. We convert the exposed keys they provide according to the algorithm
  * defined by their JWK and offer their keys in a map key'd on their keyId.
  *
- * The map of keys is loaded on construction, and reloaded each time an Open Id token is
- * passed in to this resolver whose keyId does not exist within the list that we currently have.
- *
- * This means that we will cache the keys for as long as they are valid, and as soon as we
- * receive a request to verify using a key which we don't have we discard our current keys and
- * re-fill our map.
+ * Keys are loaded on construction and refreshed when a token refers to an unknown key ID.
+ * A successful refresh replaces the entire set. A failed refresh leaves the previous set available.
  */
 public class JWKOpenIdResolverImpl extends BaseOpenIdResolver {
 
@@ -49,7 +46,7 @@ public class JWKOpenIdResolverImpl extends BaseOpenIdResolver {
 
     private final URL jwkUrl;
 
-    private final Map<String, Key> keyMap = new HashMap<>();
+    private volatile Map<String, Key> keyMap;
 
     private final JWKSetParser jwkParser;
 
@@ -145,19 +142,22 @@ public class JWKOpenIdResolverImpl extends BaseOpenIdResolver {
     public void verifySignature(final SignedJwt idClaim) throws InvalidSignatureException,
             FailedToLoadJWKException {
 
-        final Key key;
-
-        synchronized (keyMap) {
-            if (!keyMap.containsKey(idClaim.getHeader().getKeyId())) {
-                reloadKeys();
-            }
+        final String keyId = idClaim.getHeader().getKeyId();
+        Key key = keyMap.get(keyId);
+        if (key == null) {
+            key = refreshAndGetKey(keyId);
         }
-
-        key = keyMap.get(idClaim.getHeader().getKeyId());
         if (key == null || !idClaim.verify(createSigningHandlerForKey(signingManager, key))) {
             LOG.debug("JWS unable to be verified");
             throw new InvalidSignatureException("JWS unable to be verified");
         }
+    }
+
+    private synchronized Key refreshAndGetKey(final String keyId) throws FailedToLoadJWKException {
+        if (!keyMap.containsKey(keyId)) {
+            reloadKeys();
+        }
+        return keyMap.get(keyId);
     }
 
     /**
@@ -167,10 +167,7 @@ public class JWKOpenIdResolverImpl extends BaseOpenIdResolver {
      * @throws FailedToLoadJWKException if there were issues parsing the supplied URL
      */
     private void reloadKeys() throws FailedToLoadJWKException {
-        synchronized (keyMap) {
-            keyMap.clear();
-            keyMap.putAll(jwkParser.generateMapFromJWK(jwkUrl));
-        }
+        keyMap = Collections.unmodifiableMap(jwkParser.generateMapFromJWK(jwkUrl));
     }
 
 }
