@@ -18,6 +18,7 @@ package org.openidentityplatform.doc.maven;
 
 import org.apache.maven.plugin.MojoFailureException;
 import org.asciidoctor.Asciidoctor;
+import org.asciidoctor.Attributes;
 import org.asciidoctor.Options;
 import org.asciidoctor.SafeMode;
 import org.asciidoctor.ast.Document;
@@ -56,7 +57,8 @@ final class AntoraPageTitles {
 
         // Parsing the full page can fall back to the first section heading.
         Options siteHeader = Options.builder().safe(SafeMode.SAFE)
-                .attributes(Map.of("env-site", "")).parseHeaderOnly(true).build();
+                .attributes(Attributes.builder().attribute("env-site", "").build())
+                .parseHeaderOnly(true).build();
         List<String> untitledPages = new ArrayList<>();
         try (Asciidoctor asciidoctor = Asciidoctor.Factory.create()) {
             asciidoctor.javaExtensionRegistry().includeProcessor(
