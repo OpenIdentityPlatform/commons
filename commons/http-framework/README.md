@@ -40,6 +40,17 @@ Prefix each name with `org.openidentityplatform.http.`.
 CREST applies the request JSON limits to plain JSON and to the JSON part of multipart
 requests. Attachments remain subject to the separate multipart limits.
 
+## Upgrading HTTPS clients
+
+`HttpClientHandler` now uses `HostnameVerifier.STRICT` by default for both Apache clients.
+Before upgrading, check that each HTTPS URL uses a host name or IP address covered by the server
+certificate. If a connection fails because the names differ, update the URL or reissue the certificate
+with the correct subject alternative name.
+
+Explicitly setting `HttpClientHandler.OPTION_HOSTNAME_VERIFIER` to `HostnameVerifier.ALLOW_ALL`
+disables this check and logs a warning when the handler is created. This setting allows a server
+to present a trusted certificate issued for a different host.
+
 ## Getting started
 
 You can quickly try out a [simple CREST HTTP application](json-resource-examples/src/main/java/org/forgerock/json/resource/http/examples)

@@ -12,6 +12,7 @@
  * information: "Portions Copyright [year] [name of copyright owner]".
  *
  * Copyright 2014-2015 ForgeRock AS.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package org.forgerock.http.handler;
@@ -44,11 +45,15 @@ import org.forgerock.util.Reject;
 import org.forgerock.util.promise.NeverThrowsException;
 import org.forgerock.util.promise.Promise;
 import org.forgerock.util.time.Duration;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * An HTTP client for sending requests to remote servers.
  */
 public final class HttpClientHandler implements Handler, Closeable {
+
+    private static final Logger logger = LoggerFactory.getLogger(HttpClientHandler.class);
 
     /**
      * The TCP connect timeout for new HTTP connections. The default timeout is
@@ -127,7 +132,8 @@ public final class HttpClientHandler implements Handler, Closeable {
      */
     public enum HostnameVerifier {
         /**
-         * Accepts any host name (disables host name verification).
+         * Disables host name verification. A trusted certificate for a different
+         * host will be accepted, which can allow server impersonation.
          */
         ALLOW_ALL,
 
@@ -139,11 +145,12 @@ public final class HttpClientHandler implements Handler, Closeable {
     }
 
     /**
-     * Specifies the SSL host name verification policy. The default is to allow
-     * all host names.
+     * Specifies the TLS host name verification policy. The default is
+     * {@link HostnameVerifier#STRICT}. Explicitly selecting {@link HostnameVerifier#ALLOW_ALL}
+     * disables host name verification and logs a warning when the handler is created.
      */
     public static final Option<HostnameVerifier> OPTION_HOSTNAME_VERIFIER = Option.of(
-            HostnameVerifier.class, HostnameVerifier.ALLOW_ALL);
+            HostnameVerifier.class, HostnameVerifier.STRICT);
 
     /**
      * SSLContext algorithm to be used when making SSL/TLS connections.
@@ -201,6 +208,10 @@ public final class HttpClientHandler implements Handler, Closeable {
         final HttpClientProvider factory = loader.load(HttpClientProvider.class, options);
         if (factory == null) {
             throw new HttpApplicationException("No HTTP client provider found");
+        }
+        if (options.get(OPTION_HOSTNAME_VERIFIER) == HostnameVerifier.ALLOW_ALL) {
+            logger.warn("ALLOW_ALL disables TLS hostname verification. A trusted certificate for a different "
+                    + "host will be accepted.");
         }
         this.httpClient = factory.newHttpClient(options);
     }
