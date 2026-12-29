@@ -62,7 +62,6 @@ import org.apache.http.client.CredentialsProvider;
 import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.entity.DecompressingEntity;
 import org.apache.http.client.entity.DeflateInputStreamFactory;
-import org.apache.http.client.entity.GZIPInputStreamFactory;
 import org.apache.http.client.entity.InputStreamFactory;
 import org.apache.http.client.protocol.HttpClientContext;
 import org.apache.http.client.protocol.RequestAcceptEncoding;
@@ -82,6 +81,7 @@ import org.forgerock.http.HttpApplicationException;
 import org.forgerock.http.apache.NoAuthenticationStrategy;
 import org.forgerock.http.decoder.ContentDecodingLimits;
 import org.forgerock.http.handler.HttpClientHandler;
+import org.forgerock.http.header.ContentEncodingHeader;
 import org.forgerock.http.io.Buffer;
 import org.forgerock.http.spi.HttpClient;
 import org.forgerock.http.spi.HttpClientProvider;
@@ -187,11 +187,10 @@ public final class SyncHttpClientProvider implements HttpClientProvider {
     }
 
     private static void configureContentCompression(HttpClientBuilder builder) {
-        // Use Apache's decoders with a byte limit on each layer.
-        InputStreamFactory gzip = in -> ContentDecodingLimits.limitDecodedStream(
-                GZIPInputStreamFactory.getInstance().create(in));
+        // Transparent decompression happens before the response reaches Entity.
+        InputStreamFactory gzip = ContentEncodingHeader.valueOf("gzip")::decode;
         InputStreamFactory deflate = in -> ContentDecodingLimits.limitDecodedStream(
-                DeflateInputStreamFactory.getInstance().create(in));
+                DeflateInputStreamFactory.getInstance().create(ContentDecodingLimits.limitEncodedStream(in, false)));
         Registry<InputStreamFactory> decoders = RegistryBuilder.<InputStreamFactory>create()
                 .register("gzip", gzip)
                 .register("x-gzip", gzip)

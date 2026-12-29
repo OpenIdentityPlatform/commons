@@ -179,6 +179,23 @@ public class HttpUtilsTest {
                 "cid:" + JPEG_PART_NAME + "#mimetype"));
     }
 
+    @DataProvider
+    public Object[][] oversizedJson() {
+        return new Object[][] { { true }, { false } };
+    }
+
+    @Test(dataProvider = "oversizedJson")
+    public void shouldLimitJsonEvenWhenEmptyContentIsAllowed(boolean byTokens) throws IOException {
+        String body = byTokens ? "{\"items\":[" + "0,".repeat(65_532) + "0]}" : "{}" + " ".repeat(1024 * 1024 - 1);
+        Request plain = newRequest().setEntity(body);
+        plain.getHeaders().put(ContentTypeHeader.NAME, "application/json");
+        Request multipart = multipartRequest(body, new byte[0]);
+        for (Request input : List.of(plain, multipart)) {
+            assertThatThrownBy(() -> getJsonActionContent(input))
+                    .isInstanceOfSatisfying(ResourceException.class, e -> assertThat(e.getCode()).isEqualTo(413));
+        }
+    }
+
     @Test
     public void shouldRejectMultipartBodyAboveSizeLimit() throws IOException {
         Request multipart = multipartRequest("{\"uid\":\"alice\"}", new byte[8 * 1024 * 1024]);

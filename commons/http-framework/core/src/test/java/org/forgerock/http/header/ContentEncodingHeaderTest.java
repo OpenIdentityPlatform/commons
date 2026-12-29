@@ -29,7 +29,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.SequenceInputStream;
 import java.io.UnsupportedEncodingException;
+import java.util.Arrays;
+import java.util.zip.CRC32;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.GZIPOutputStream;
 
@@ -198,15 +201,208 @@ public class ContentEncodingHeaderTest {
     }
 
     @Test
+    public void rejectsStackedRequestCodingsBeforeReading() throws IOException {
+        ReadCountingInputStream body = new ReadCountingInputStream(gzip(deflate(new byte[] { 1 })));
+        try (Request request = new Request()) {
+            request.setEntity(IO.newBranchingInputStream(body, () -> IO.newMemoryBuffer(64, 4096)));
+            request.getHeaders().add(NAME, "deflate");
+            request.getHeaders().add(NAME, "gzip");
+            assertThatThrownBy(() -> request.getEntity().getBytes())
+                    .isInstanceOf(IOException.class)
+                    .hasMessageContaining("Maximum is 1 for requests");
+            assertThat(body.reads).isZero();
+        }
+    }
+
+    @Test
+    public void stackedGzipResponseReturnsFirstByteBeforeReadingNextChunk() throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        byte[] first;
+        try (GZIPOutputStream outer = new GZIPOutputStream(bytes, true);
+             GZIPOutputStream inner = new GZIPOutputStream(outer, true)) {
+            inner.write('a');
+            inner.flush();
+            first = bytes.toByteArray();
+            bytes.reset();
+            inner.write('b');
+        }
+
+        ReadCountingInputStream second = new ReadCountingInputStream(bytes.toByteArray());
+        try (Response response = new Response()) {
+            InputStream body = new SequenceInputStream(new ByteArrayInputStream(first), second);
+            response.setEntity(IO.newBranchingInputStream(body, () -> IO.newMemoryBuffer(64, 4096)));
+            response.getHeaders().put(NAME, "gzip, gzip");
+            try (InputStream decoded = response.getEntity().newDecodedContentInputStream()) {
+                assertThat(decoded.read()).isEqualTo((int) 'a');
+                assertThat(second.reads).isZero();
+                assertThat(decoded.readAllBytes()).containsExactly((byte) 'b');
+            }
+        }
+    }
+
+    @DataProvider
+    private Object[][] gzipPadding() {
+        return new Object[][] {
+            { new byte[] { 0 } },
+            { new byte[] { 0, 0, 0 } },
+            { new byte[1024] },
+            { new byte[] { '\r', '\n' } }
+        };
+    }
+
+    @Test(dataProvider = "gzipPadding")
+    public void acceptsTrailingGzipPaddingOnlyOnResponses(byte[] padding) throws IOException {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        body.write(gzip(new byte[] { 1 }));
+        body.write(padding);
+        try (Request request = new Request(); Response response = new Response()) {
+            request.setEntity(body.toByteArray());
+            request.getHeaders().put(NAME, "gzip");
+            assertThatThrownBy(() -> request.getEntity().getBytes()).isInstanceOf(IOException.class);
+
+            response.setEntity(body.toByteArray());
+            response.getHeaders().put(NAME, "gzip");
+            assertThat(response.getEntity().getBytes()).containsExactly(1);
+        }
+    }
+
+    @DataProvider
+    private Object[][] invalidGzipSuffixes() {
+        return new Object[][] {
+            { new byte[] { 0, 'x' } },
+            { new byte[1025] },
+            { new byte[] { '\r' } },
+            { new byte[] { '\r', '\n', 'x' } },
+            { new byte[] { 0x1f, (byte) 0x8b } }
+        };
+    }
+
+    @Test(dataProvider = "invalidGzipSuffixes")
+    public void rejectsInvalidDataAfterGzipResponse(byte[] suffix) throws IOException {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        body.write(gzip(new byte[] { 1 }));
+        body.write(suffix);
+        try (InputStream in = valueOf("gzip").decode(new ByteArrayInputStream(body.toByteArray()))) {
+            assertThatThrownBy(in::readAllBytes).isInstanceOf(IOException.class);
+        }
+    }
+
+    @Test
+    public void countsGzipPaddingTowardEncodedResponseLimit() throws IOException {
+        String property = "org.openidentityplatform.http.maxEncodedContentBytes";
+        byte[] member = gzip(new byte[] { 1 });
+        byte[] padded = Arrays.copyOf(member, member.length + 2);
+        String previous = System.setProperty(property, Integer.toString(padded.length - 1));
+        try (InputStream in = valueOf("gzip").decode(new ByteArrayInputStream(padded))) {
+            assertThatThrownBy(in::readAllBytes).isInstanceOf(IOException.class)
+                    .hasMessageContaining("Encoded content exceeds");
+        } finally {
+            restoreProperty(property, previous);
+        }
+    }
+
+    @Test
+    public void limitsEncodedBytesIndependentlyOfDecodedBytes() throws IOException {
+        String property = "org.openidentityplatform.http.maxEncodedContentBytes";
+        byte[] encoded = gzip(new byte[0]);
+        String previous = System.setProperty(property, Integer.toString(encoded.length));
+        try (Request request = new Request()) {
+            request.setEntity(encoded);
+            request.getHeaders().put(NAME, "gzip");
+            assertThat(request.getEntity().getBytes()).isEmpty();
+            System.setProperty(property, Integer.toString(encoded.length - 1));
+            assertThatThrownBy(() -> request.getEntity().getBytes())
+                    .isInstanceOf(IOException.class)
+                    .hasMessageContaining("Encoded content exceeds");
+        } finally {
+            restoreProperty(property, previous);
+        }
+    }
+
+    @Test
+    public void checksOptionalFieldsAndHeaderChecksumOnEveryMember() throws IOException {
+        byte[] first = gzip(new byte[] { 1 });
+        byte[] second = gzipWithMetadata(8192);
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        body.write(first);
+        body.write(second);
+        try (InputStream in = valueOf("gzip").decode(new ByteArrayInputStream(body.toByteArray()))) {
+            assertThat(in.readAllBytes()).containsExactly(1, 2);
+        }
+
+        second[8191] ^= 1;
+        assertThatThrownBy(() -> valueOf("gzip").decode(new ByteArrayInputStream(second)))
+                .isInstanceOf(IOException.class).hasMessageContaining("header checksum");
+
+        body.reset();
+        body.write(first);
+        body.write(gzipWithMetadata(8193));
+        try (InputStream in = valueOf("gzip").decode(new ByteArrayInputStream(body.toByteArray()))) {
+            assertThatThrownBy(in::readAllBytes).isInstanceOf(IOException.class)
+                    .hasMessageContaining("Gzip header exceeds");
+        }
+    }
+
+    private static byte[] gzipWithMetadata(int headerLength) throws IOException {
+        byte[] member = gzip(new byte[] { 2 });
+        member[3] = 0x1e; // FEXTRA, FNAME, FCOMMENT and FHCRC
+        ByteArrayOutputStream data = new ByteArrayOutputStream();
+        data.write(member, 0, 10);
+        data.write(new byte[] { 1, 0, 42, 'n', 0 });
+        while (data.size() < headerLength - 3) {
+            data.write('c');
+        }
+        data.write(0);
+        CRC32 crc = new CRC32();
+        crc.update(data.toByteArray());
+        data.write((int) crc.getValue());
+        data.write((int) (crc.getValue() >>> 8));
+        data.write(member, 10, member.length - 10);
+        return data.toByteArray();
+    }
+
+    @Test
+    public void boundsConcatenatedMembersIncludingEmptyOnes() throws IOException {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        byte[] empty = gzip(new byte[0]);
+        for (int i = 0; i < 16; i++) {
+            body.write(empty);
+        }
+        try (InputStream in = valueOf("gzip").decode(new ByteArrayInputStream(body.toByteArray()))) {
+            assertThat(in.read()).isEqualTo(-1);
+        }
+        byte[] padded = Arrays.copyOf(body.toByteArray(), body.size() + 1);
+        try (InputStream in = valueOf("gzip").decode(new ByteArrayInputStream(padded))) {
+            assertThat(in.read()).isEqualTo(-1);
+        }
+        body.write(empty);
+        try (InputStream in = valueOf("gzip").decode(new ByteArrayInputStream(body.toByteArray()))) {
+            assertThatThrownBy(in::read).isInstanceOf(IOException.class).hasMessageContaining("Too many gzip members");
+            assertThatThrownBy(in::read).isInstanceOf(IOException.class).hasMessageContaining("Too many gzip members");
+        }
+    }
+
+    @Test
+    public void checksGzipTrailerChecksumAndSize() throws IOException {
+        for (int distance : new int[] { 8, 4 }) {
+            byte[] body = gzip(new byte[] { 1, 2, 3 });
+            body[body.length - distance] ^= 1;
+            try (InputStream in = valueOf("gzip").decode(new ByteArrayInputStream(body))) {
+                assertThatThrownBy(in::readAllBytes).isInstanceOf(IOException.class).hasMessageContaining("trailer");
+            }
+        }
+    }
+
+    @Test
     public void limitsIntermediateOutputEvenWhenTheFinalBodyFits() throws Exception {
         String property = "org.openidentityplatform.http.maxDecodedContentBytes";
         String previous = System.setProperty(property, "5");
-        try (Request request = new Request()) {
+        try (Response response = new Response()) {
             byte[] gzippedText = gzip(new byte[] { 'h', 'e', 'l', 'l', 'o' });
-            request.setEntity(deflate(gzippedText));
-            request.getHeaders().put(NAME, "gzip, deflate");
+            response.setEntity(deflate(gzippedText));
+            response.getHeaders().put(NAME, "gzip, deflate");
 
-            assertThatThrownBy(() -> request.getEntity().getBytes())
+            assertThatThrownBy(() -> response.getEntity().getBytes())
                     .isInstanceOf(IOException.class)
                     .hasMessageContaining("Decoded content exceeds");
         } finally {
@@ -374,6 +570,26 @@ public class ContentEncodingHeaderTest {
             throw (IOException) failure;
         }
         throw (RuntimeException) failure;
+    }
+
+    private static final class ReadCountingInputStream extends ByteArrayInputStream {
+        int reads;
+
+        ReadCountingInputStream(byte[] body) {
+            super(body);
+        }
+
+        @Override
+        public int read() {
+            reads++;
+            return super.read();
+        }
+
+        @Override
+        public int read(byte[] bytes, int offset, int length) {
+            reads++;
+            return super.read(bytes, offset, length);
+        }
     }
 
     private static class CloseTrackingInputStream extends FilterInputStream {

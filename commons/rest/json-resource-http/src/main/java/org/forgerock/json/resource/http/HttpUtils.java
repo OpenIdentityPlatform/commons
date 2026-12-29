@@ -50,6 +50,7 @@ import jakarta.mail.internet.MimeMultipart;
 import jakarta.mail.internet.ParseException;
 import jakarta.mail.util.ByteArrayDataSource;
 
+import org.forgerock.http.decoder.ContentDecodingLimits.ContentLimitException;
 import org.forgerock.http.header.AcceptApiVersionHeader;
 import org.forgerock.http.header.ContentTypeHeader;
 import org.forgerock.http.header.MalformedHeaderException;
@@ -76,6 +77,7 @@ import org.forgerock.util.promise.Promise;
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonParseException;
 import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.exc.StreamConstraintsException;
 import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -894,16 +896,10 @@ public final class HttpUtils {
                         + " content-type was not specified and is required");
             }
             boolean isMultiPartRequest = isMultiPartRequest(contentType);
-            MimeMultipart mimeMultiparts = null;
-            JsonParser jsonParser;
-            if (isMultiPartRequest) {
-                mimeMultiparts = readMultipart(req, contentType);
-                BodyPart jsonPart = getJsonRequestPart(mimeMultiparts);
-                jsonParser = JSON_MAPPER.getFactory().createParser(jsonPart.getInputStream());
-            } else {
-                jsonParser = JSON_MAPPER.getFactory().createParser(req.getEntity().getRawContentInputStream());
-            }
-            try (JsonParser parser = jsonParser) {
+            MimeMultipart mimeMultiparts = isMultiPartRequest ? readMultipart(req, contentType) : null;
+            try (InputStream input = isMultiPartRequest ? getJsonRequestPart(mimeMultiparts).getInputStream()
+                    : req.getEntity().getRawContentInputStream();
+                 JsonParser parser = Json.newRequestJsonParser(input)) {
                 Object content = parser.readValueAs(Object.class);
 
                 // Ensure that there is no trailing data following the JSON resource.
@@ -925,6 +921,9 @@ public final class HttpUtils {
 
                 return content;
             }
+        } catch (ContentLimitException | StreamConstraintsException e) {
+            throw ResourceException.newResourceException(Status.PAYLOAD_TOO_LARGE.getCode(),
+                    "Request JSON exceeds limits");
         } catch (final JsonParseException e) {
             throw new BadRequestException(
                     "The request could not be processed because the provided "

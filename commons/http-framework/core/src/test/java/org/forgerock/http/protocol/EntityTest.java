@@ -194,7 +194,7 @@ public class EntityTest {
     }
 
     @Test(dataProvider = "requestContentEncodings")
-    public void enforcesJsonTokenLimitForRequests(boolean gzip) throws IOException {
+    public void enforcesJsonTokenLimitForRequestsAndResponses(boolean gzip) throws IOException {
         int atLimit = 65_534; // Include the two array delimiters in the token count.
         try (Request request = new Request(); Response response = new Response(Status.OK)) {
             setBody(request, jsonArray(atLimit), gzip);
@@ -206,8 +206,12 @@ public class EntityTest {
                     .isInstanceOf(IOException.class)
                     .hasMessageContaining("Token count");
 
+            setBody(response, jsonArray(atLimit), gzip);
+            assertThat((List<?>) response.getEntity().getJson()).hasSize(atLimit);
             setBody(response, overLimit, gzip);
-            assertThat((List<?>) response.getEntity().getJson()).hasSize(atLimit + 1);
+            assertThatThrownBy(() -> response.getEntity().getJson())
+                    .isInstanceOf(IOException.class)
+                    .hasMessageContaining("Token count");
         }
     }
 
@@ -408,8 +412,11 @@ public class EntityTest {
         };
         try (BranchingInputStream trunk = IO.newBranchingInputStream(source, () -> IO.newMemoryBuffer(64, 4096));
                 BranchingInputStream saved = trunk.branch()) {
+            // A response can build a multi-layer decoder before encountering an unsupported coding.
+            Response response = new Response(Status.OK);
+            Entity entity = response.getEntity();
             entity.setRawContentInputStream(trunk);
-            message.getHeaders().put("Content-Encoding", "unsupported, gzip");
+            response.getHeaders().put("Content-Encoding", "unsupported, gzip");
             if (pushed) {
                 entity.push();
             }

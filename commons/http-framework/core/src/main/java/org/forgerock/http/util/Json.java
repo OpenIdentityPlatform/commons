@@ -32,6 +32,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
+import org.forgerock.http.decoder.ContentDecodingLimits;
 import org.forgerock.http.header.AcceptLanguageHeader;
 import org.forgerock.http.header.MalformedHeaderException;
 import org.forgerock.http.protocol.Request;
@@ -41,6 +42,7 @@ import org.forgerock.util.i18n.PreferredLocales;
 import com.fasterxml.jackson.annotation.JsonValue;
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonGenerator;
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -225,15 +227,40 @@ public final class Json {
      * @throws IOException if the body is invalid or a read limit is exceeded
      */
     public static Object readRequestJson(final Reader reader) throws IOException {
-        return RequestJsonReader.READER.readValue(reader);
+        return HttpJsonReaders.REQUEST.readValue(reader);
     }
 
-    private static final class RequestJsonReader {
-        private static final long DEFAULT_MAX_TOKENS = 65_536;
-        private static final ObjectReader READER = createReader();
+    /**
+     * Opens a request parser with the same byte and token limits used by HTTP entities.
+     * The caller can check for trailing data before closing the parser.
+     *
+     * @param input the request JSON stream
+     * @return the parser
+     * @throws IOException if the stream cannot be read
+     */
+    public static JsonParser newRequestJsonParser(InputStream input) throws IOException {
+        return HttpJsonReaders.REQUEST.createParser(ContentDecodingLimits.limitRequestContent(input));
+    }
 
-        private static ObjectReader createReader() {
-            long limit = Long.getLong("org.openidentityplatform.http.maxRequestJsonTokens", DEFAULT_MAX_TOKENS);
+    /**
+     * Parses a response with a default limit of 65,536 tokens. Set
+     * {@code org.openidentityplatform.http.maxResponseJsonTokens} at JVM startup to override it.
+     *
+     * @param reader the response body
+     * @return the parsed JSON value
+     * @throws IOException if the body is invalid or a read limit is exceeded
+     */
+    public static Object readResponseJson(Reader reader) throws IOException {
+        return HttpJsonReaders.RESPONSE.readValue(reader);
+    }
+
+    private static final class HttpJsonReaders {
+        private static final long DEFAULT_MAX_TOKENS = 65_536;
+        private static final ObjectReader REQUEST = createReader("maxRequestJsonTokens");
+        private static final ObjectReader RESPONSE = createReader("maxResponseJsonTokens");
+
+        private static ObjectReader createReader(String property) {
+            long limit = Long.getLong("org.openidentityplatform.http." + property, DEFAULT_MAX_TOKENS);
             if (limit <= 0) {
                 limit = DEFAULT_MAX_TOKENS;
             }

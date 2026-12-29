@@ -15,6 +15,31 @@ depending on the type of operation required. In the case of either client or ser
 dependencies of the modules that provide or consume services - they just have to be included in the final applciation
 (and wired in appropriately for servers).
 
+## HTTP body limits
+
+CHF accepts a single content coding on requests. Responses can use several codings.
+Each gzip stream can contain up to 16 members. Each member has an 8 KiB header
+budget that includes the fixed header, extra data, file name, comment and header checksum.
+After the final gzip member, responses may contain up to 1 KiB of NUL padding or a single CRLF.
+These bytes count toward the encoded input limit. Requests reject all trailing bytes.
+The synchronous Apache client applies these limits during transparent decompression,
+including for `x-gzip`. The asynchronous client applies them when the entity is decoded.
+
+To override the defaults below, set a positive JVM system property at startup.
+Prefix each name with `org.openidentityplatform.http.`.
+
+| Property | Default | Scope |
+| --- | --- | --- |
+| `maxContentEncodingLayers` | 4 | Response content codings |
+| `maxEncodedContentBytes` | 1 MiB for requests, 64 MiB for responses | Input to each decoder, including metadata |
+| `maxDecodedContentBytes` | 64 MiB | Output of each decoder |
+| `maxRequestContentBytes` | 1 MiB | Decoded requests and request JSON, including uncompressed JSON |
+| `maxRequestJsonTokens` | 65,536 | Request JSON tokens |
+| `maxResponseJsonTokens` | 65,536 | Response JSON tokens read by `Entity.getJson()` |
+
+CREST applies the request JSON limits to plain JSON and to the JSON part of multipart
+requests. Attachments remain subject to the separate multipart limits.
+
 ## Getting started
 
 You can quickly try out a [simple CREST HTTP application](json-resource-examples/src/main/java/org/forgerock/json/resource/http/examples)

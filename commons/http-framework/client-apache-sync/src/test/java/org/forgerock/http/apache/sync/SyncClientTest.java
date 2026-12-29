@@ -127,6 +127,35 @@ public class SyncClientTest {
     }
 
     @Test
+    public void acceptsTrailingCrlfDuringTransparentDecompression() throws Exception {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        body.write(gzipHello());
+        body.write('\r');
+        body.write('\n');
+        stubEncodedResponse(body.toByteArray(), "x-gzip");
+        try (HttpClientHandler handler = new HttpClientHandler();
+             Response response = new Client(handler).send(newGetRequest()).get()) {
+            assertThat(response.getHeaders().get("Content-Encoding")).isNull();
+            assertThat(response.getEntity().getString()).isEqualTo("hello");
+        }
+    }
+
+    @Test
+    public void limitsGzipMembersDuringTransparentDecompression() throws Exception {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        for (int i = 0; i < 17; i++) {
+            body.write(gzipHello());
+        }
+        stubEncodedResponse(body.toByteArray(), "x-gzip");
+        try (HttpClientHandler handler = new HttpClientHandler();
+             Response response = new Client(handler).send(newGetRequest()).get()) {
+            assertThat(response.getHeaders().get("Content-Encoding")).isNull();
+            assertThatThrownBy(() -> response.getEntity().getBytes())
+                    .isInstanceOf(IOException.class).hasMessageContaining("Too many gzip members");
+        }
+    }
+
+    @Test
     public void limitsTransparentResponseDecompression() throws Exception {
         String property = "org.openidentityplatform.http.maxDecodedContentBytes";
         String previous = System.setProperty(property, "4");

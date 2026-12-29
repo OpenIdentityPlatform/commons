@@ -12,18 +12,23 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2015-2016 ForgeRock AS.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package org.forgerock.http.apache.async;
 
 import static com.xebialabs.restito.builder.stub.StubHttp.*;
 import static com.xebialabs.restito.semantics.Action.composite;
+import static com.xebialabs.restito.semantics.Action.custom;
 import static com.xebialabs.restito.semantics.Action.*;
 import static com.xebialabs.restito.semantics.Condition.*;
 import static java.lang.String.*;
 import static org.assertj.core.api.Assertions.*;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.util.concurrent.CountDownLatch;
+import java.util.zip.GZIPOutputStream;
 
 import org.forgerock.http.Client;
 import org.forgerock.http.handler.HttpClientHandler;
@@ -78,6 +83,27 @@ public class AsyncClientTest {
         Response response = client.send(request).get();
         assertThat(response.getStatus()).isEqualTo(Status.OK);
         assertThat(response.getEntity().getString()).isEqualTo("Pong");
+    }
+
+    @Test
+    public void limitsGzipMembersWhenReadingResponseEntity() throws Exception {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        for (int i = 0; i < 17; i++) {
+            try (GZIPOutputStream member = new GZIPOutputStream(body)) {
+                member.write(i);
+            }
+        }
+        whenHttp(server).match(get("/gzip")).then(ok(), bytesContent(body.toByteArray()), custom(response -> {
+            response.addHeader("Content-Encoding", "gzip");
+            return response;
+        }));
+        Request request = new Request().setMethod("GET").setUri(format("http://localhost:%d/gzip", server.getPort()));
+        try (HttpClientHandler handler = new HttpClientHandler();
+             Response response = new Client(handler).send(request).get()) {
+            assertThat(response.getStatus()).isEqualTo(Status.OK);
+            assertThatThrownBy(() -> response.getEntity().getBytes())
+                    .isInstanceOf(IOException.class).hasMessageContaining("Too many gzip members");
+        }
     }
 
     /**

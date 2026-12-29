@@ -13,6 +13,7 @@
  *
  * Copyright 2010–2011 ApexIdentity Inc.
  * Portions Copyright 2011-2015 ForgeRock AS.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package org.forgerock.http.decoder;
@@ -53,4 +54,15 @@ public interface Decoder extends Indexed<String> {
      *             If an I/O exception occurs during decoding.
      */
     InputStream decode(InputStream in) throws IOException;
+
+    /**
+     * Decodes a response, allowing codecs to handle response-specific compatibility rules.
+     *
+     * @param in the encoded response stream
+     * @return the decoded response stream
+     * @throws IOException if decoding fails
+     */
+    default InputStream decodeResponse(InputStream in) throws IOException {
+        return decode(in);
+    }
 }

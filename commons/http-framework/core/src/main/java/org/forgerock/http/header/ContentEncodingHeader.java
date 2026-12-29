@@ -33,6 +33,7 @@ import org.forgerock.http.decoder.ContentDecodingLimits;
 import org.forgerock.http.decoder.Decoder;
 import org.forgerock.http.protocol.Header;
 import org.forgerock.http.protocol.Message;
+import org.forgerock.http.protocol.Request;
 
 /**
  * Processes the <strong>{@code Content-Encoding}</strong> message header. For
@@ -45,6 +46,7 @@ public class ContentEncodingHeader extends Header {
 
     /** The content coding, in the order they are applied to the entity. */
     private final List<String> codings;
+    private final boolean request;
 
     /**
      * Constructs a new empty header.
@@ -60,7 +62,12 @@ public class ContentEncodingHeader extends Header {
      *            The content encodings.
      */
     public ContentEncodingHeader(final List<String> codings) {
+        this(codings, false);
+    }
+
+    private ContentEncodingHeader(List<String> codings, boolean request) {
         this.codings = codings;
+        this.request = request;
     }
 
     /**
@@ -71,7 +78,7 @@ public class ContentEncodingHeader extends Header {
      * @return The parsed header.
      */
     public static ContentEncodingHeader valueOf(final Message message) {
-        return new ContentEncodingHeader(parseMultiValuedHeader(message, NAME));
+        return new ContentEncodingHeader(parseMultiValuedHeader(message, NAME), message instanceof Request);
     }
 
     /**
@@ -93,7 +100,7 @@ public class ContentEncodingHeader extends Header {
      * the wrappers and {@code in} are closed. If no wrapper has been created,
      * {@code in} remains the caller's responsibility. Failures during cleanup
      * are suppressed on the original exception.
-     * The number of codings and the output of each decoder are subject to
+     * The number of codings and the input and output of each decoder are subject to
      * the limits in {@link ContentDecodingLimits}.
      *
      * @param in
@@ -108,6 +115,9 @@ public class ContentEncodingHeader extends Header {
         if (codings.isEmpty()) {
             return in;
         }
+        if (request && codings.size() > 1) {
+            throw new IOException("Too many content encodings. Maximum is 1 for requests");
+        }
         ContentDecodingLimits.checkLayerCount(codings.size());
 
         InputStream decoded = in;
@@ -119,7 +129,12 @@ public class ContentEncodingHeader extends Header {
                 if (decoder == null) {
                     throw new UnsupportedEncodingException(name);
                 }
-                decoded = ContentDecodingLimits.limitDecodedStream(decoder.decode(decoded));
+                InputStream encoded = ContentDecodingLimits.limitEncodedStream(decoded, request);
+                decoded = ContentDecodingLimits.limitDecodedStream(
+                        request ? decoder.decode(encoded) : decoder.decodeResponse(encoded));
+                if (request) {
+                    decoded = ContentDecodingLimits.limitRequestContent(decoded);
+                }
             }
             return decoded;
         } catch (IOException | RuntimeException e) {

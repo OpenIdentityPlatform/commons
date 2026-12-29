@@ -17,8 +17,8 @@
 
 package org.forgerock.http.protocol;
 
-import static org.forgerock.http.util.Json.readJson;
 import static org.forgerock.http.util.Json.readRequestJson;
+import static org.forgerock.http.util.Json.readResponseJson;
 import static org.forgerock.http.util.Json.writeJson;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -251,7 +251,7 @@ public final class Entity implements Closeable {
     public Object getJson() throws IOException {
         if (json == null) {
             try (BufferedReader reader = newDecodedContentReader(UTF_8, true) /* RFC 7159 */) {
-                json = message instanceof Request ? readRequestJson(reader) : readJson(reader);
+                json = message instanceof Request ? readRequestJson(reader) : readResponseJson(reader);
             }
         }
         return json;
@@ -503,7 +503,7 @@ public final class Entity implements Closeable {
     private InputStream getDecodedInputStream(final InputStream is, final boolean limitUnencodedRequest)
             throws IOException {
         InputStream content = ContentEncodingHeader.valueOf(message).decode(is);
-        if (message instanceof Request && (content != is || limitUnencodedRequest)) {
+        if (limitUnencodedRequest && message instanceof Request && content == is) {
             return ContentDecodingLimits.limitRequestContent(content);
         }
         return content;

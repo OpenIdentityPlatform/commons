@@ -21,12 +21,13 @@ import java.io.InputStream;
 import java.util.Objects;
 
 /**
- * Resource limits for HTTP content decoding. By default, at most four coding layers
- * are allowed, with 64 MiB of output per layer and 1 MiB when decoding a request body
- * or reading request JSON.
- * Override these limits with positive values for {@code org.openidentityplatform.http.maxContentEncodingLayers},
- * {@code org.openidentityplatform.http.maxDecodedContentBytes}, and {@code org.openidentityplatform.http.maxRequestContentBytes},
- * respectively. Invalid values use the defaults.
+ * Requests allow one coding, responses up to four by default. Each decoder has independent
+ * input and output limits. Encoded input defaults to 1 MiB for requests and 64 MiB for responses.
+ * Decoded output defaults to 64 MiB, with a further 1 MiB limit on decoded requests and request JSON.
+ * Set positive values for {@code org.openidentityplatform.http.maxContentEncodingLayers} (responses),
+ * {@code org.openidentityplatform.http.maxEncodedContentBytes},
+ * {@code org.openidentityplatform.http.maxDecodedContentBytes}
+ * and {@code org.openidentityplatform.http.maxRequestContentBytes} to override the defaults.
  */
 public final class ContentDecodingLimits {
     private static final int DEFAULT_MAX_LAYERS = 4;
@@ -53,6 +54,29 @@ public final class ContentDecodingLimits {
     }
 
     /**
+     * Limits the input consumed by one decoder, including any format metadata.
+     *
+     * @param encoded input to the decoder
+     * @param request whether the decoder is reading a request
+     * @return the bounded input
+     */
+    public static InputStream limitEncodedStream(InputStream encoded, boolean request) {
+        long fallback = request ? DEFAULT_MAX_REQUEST_BYTES : DEFAULT_MAX_DECODED_BYTES;
+        long limit = Long.getLong("org.openidentityplatform.http.maxEncodedContentBytes", fallback);
+        return new LimitedContentStream(encoded, limit > 0 ? limit : fallback, "Encoded content");
+    }
+
+    /**
+     * Limits a single gzip member header, including optional fields, to 8 KiB.
+     *
+     * @param input the start of the header
+     * @return the bounded header stream
+     */
+    public static InputStream limitGzipHeader(InputStream input) {
+        return new LimitedContentStream(input, 8192, "Gzip header");
+    }
+
+    /**
      * Limits the bytes returned by one decoder, including intermediate layers.
      *
      * @param decoded stream exposing the output of the decoder
@@ -72,6 +96,15 @@ public final class ContentDecodingLimits {
     public static InputStream limitRequestContent(InputStream content) {
         long limit = Long.getLong("org.openidentityplatform.http.maxRequestContentBytes", DEFAULT_MAX_REQUEST_BYTES);
         return new LimitedContentStream(content, limit > 0 ? limit : DEFAULT_MAX_REQUEST_BYTES, "Request content");
+    }
+
+    /** Raised when reading beyond a configured content byte limit. */
+    public static final class ContentLimitException extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        private ContentLimitException(String message) {
+            super(message);
+        }
     }
 
     private static final class LimitedContentStream extends InputStream {
@@ -97,7 +130,7 @@ public final class ContentDecodingLimits {
                 // Allow EOF exactly at the limit, without returning any excess bytes.
                 if (limitExceeded || content.read() != -1) {
                     limitExceeded = true;
-                    throw new IOException(description + " exceeds " + limit + " bytes");
+                    throw new ContentLimitException(description + " exceeds " + limit + " bytes");
                 }
                 return -1;
             }
