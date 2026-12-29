@@ -48,6 +48,7 @@ import jakarta.mail.internet.ContentType;
 import jakarta.mail.internet.MimeBodyPart;
 import jakarta.mail.internet.MimeMultipart;
 import jakarta.mail.internet.ParseException;
+import jakarta.mail.internet.SharedInputStream;
 import jakarta.mail.util.ByteArrayDataSource;
 
 import org.forgerock.http.decoder.ContentDecodingLimits.ContentLimitException;
@@ -71,6 +72,7 @@ import org.forgerock.json.resource.Request;
 import org.forgerock.json.resource.RequestType;
 import org.forgerock.json.resource.ResourceException;
 import org.forgerock.services.context.Context;
+import org.forgerock.util.Function;
 import org.forgerock.util.promise.NeverThrowsException;
 import org.forgerock.util.promise.Promise;
 
@@ -80,6 +82,7 @@ import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.exc.StreamConstraintsException;
 import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.mail.util.LineInputStream;
 
 /**
  * HTTP utility methods and constants.
@@ -193,6 +196,8 @@ public final class HttpUtils {
     private static final String REFERENCE_TAG = "$ref";
 
     private static final int MAX_MULTIPART_BODY_BYTES = 8 * 1024 * 1024;
+    private static final int MAX_MULTIPART_PARTS = 128;
+    private static final int MAX_MULTIPART_HEADER_LINES = 1024;
     private static final int MAX_MULTIPART_EXPANDED_CHARS = 8 * 1024 * 1024;
     private static final int MAX_MULTIPART_REFERENCES = 1024;
     private static final Base64.Encoder MULTIPART_ENCODER = Base64.getUrlEncoder().withoutPadding();
@@ -765,6 +770,8 @@ public final class HttpUtils {
             throw new BadRequestException(
                     "The request could not be processed because the multipart request "
                     + "does not include Content-Type: " + MIME_TYPE_APPLICATION_JSON);
+        } catch (final MultipartLimitException e) {
+            throw multipartTooLarge(e.getMessage());
         } catch (final MessagingException e) {
             throw new BadRequestException(
                     "The request could not be processed because the request cant be parsed", e);
@@ -889,6 +896,11 @@ public final class HttpUtils {
 
     private static Object parseJsonBody(org.forgerock.http.protocol.Request req, boolean allowEmpty)
             throws ResourceException {
+        return parseJsonBody(req, allowEmpty, MimeBodyPart::new);
+    }
+
+    static Object parseJsonBody(org.forgerock.http.protocol.Request req, boolean allowEmpty,
+            Function<InputStream, MimeBodyPart, MessagingException> partFactory) throws ResourceException {
         try {
             String contentType = req.getHeaders().getFirst(ContentTypeHeader.class);
             if (contentType == null && !allowEmpty) {
@@ -896,7 +908,7 @@ public final class HttpUtils {
                         + " content-type was not specified and is required");
             }
             boolean isMultiPartRequest = isMultiPartRequest(contentType);
-            MimeMultipart mimeMultiparts = isMultiPartRequest ? readMultipart(req, contentType) : null;
+            MimeMultipart mimeMultiparts = isMultiPartRequest ? readMultipart(req, contentType, partFactory) : null;
             try (InputStream input = isMultiPartRequest ? getJsonRequestPart(mimeMultiparts).getInputStream()
                     : req.getEntity().getRawContentInputStream();
                  JsonParser parser = Json.newRequestJsonParser(input)) {
@@ -952,15 +964,49 @@ public final class HttpUtils {
         // Prevent instantiation.
     }
 
-    private static MimeMultipart readMultipart(org.forgerock.http.protocol.Request request, String contentType)
-            throws IOException, MessagingException {
+    private static MimeMultipart readMultipart(org.forgerock.http.protocol.Request request, String contentType,
+            Function<InputStream, MimeBodyPart, MessagingException> partFactory) throws IOException, MessagingException {
         try (InputStream input = request.getEntity().getRawContentInputStream()) {
             byte[] body = input.readNBytes(MAX_MULTIPART_BODY_BYTES + 1);
             if (body.length > MAX_MULTIPART_BODY_BYTES) {
                 throw multipartTooLarge("Multipart request body exceeds the size limit");
             }
-            // Jakarta Mail can parse parts as slices of the bounded request body.
-            return new MimeMultipart(new ByteArrayDataSource(body, contentType));
+            return new MimeMultipart(new ByteArrayDataSource(body, contentType)) {
+                private int headerLines;
+
+                // The data source supplies a shared stream, so Jakarta Mail calls this factory
+                // with a slice of the request body before it creates the part and its headers.
+                @Override
+                protected MimeBodyPart createMimeBodyPart(InputStream partStream) throws MessagingException {
+                    if (parts.size() >= MAX_MULTIPART_PARTS) {
+                        throw new MultipartLimitException("Multipart request contains too many parts");
+                    }
+                    checkHeaderLines((SharedInputStream) partStream);
+                    return partFactory.apply(partStream);
+                }
+
+                private void checkHeaderLines(SharedInputStream part) throws MessagingException {
+                    // Use Jakarta Mail's line endings and a separate view because its reader uses mark/reset.
+                    try (LineInputStream lines = new LineInputStream(part.newStream(0, -1))) {
+                        String line;
+                        while ((line = lines.readLine()) != null && !line.isEmpty()) {
+                            if (++headerLines > MAX_MULTIPART_HEADER_LINES) {
+                                throw new MultipartLimitException("Multipart request contains too many header lines");
+                            }
+                        }
+                    } catch (IOException e) {
+                        throw new MessagingException("Could not read multipart headers", e);
+                    }
+                }
+            };
+        }
+    }
+
+    private static final class MultipartLimitException extends MessagingException {
+        private static final long serialVersionUID = 1L;
+
+        MultipartLimitException(String message) {
+            super(message);
         }
     }
 

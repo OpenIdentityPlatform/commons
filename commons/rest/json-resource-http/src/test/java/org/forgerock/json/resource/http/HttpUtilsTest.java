@@ -36,6 +36,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import jakarta.mail.MessagingException;
 import jakarta.mail.internet.MimeBodyPart;
@@ -205,6 +206,62 @@ public class HttpUtilsTest {
     }
 
     @Test
+    public void shouldAllowMultipartAtPartCountLimit() throws IOException {
+        Request multipart = multipartRequest("{\"photo\":{\"$ref\":\"cid:profile#content\"}}",
+                new byte[] { 1, 2, 3 }, 128);
+
+        assertThat(getJsonContent(multipart).get("photo").asString()).isEqualTo("AQID");
+    }
+
+    @Test
+    public void shouldRejectMultipartAbovePartCountLimit() throws IOException {
+        Request multipart = multipartRequest("{\"uid\":\"alice\"}", new byte[] { 1, 2, 3 }, 129);
+
+        assertThatThrownBy(() -> getJsonContent(multipart))
+                .isInstanceOfSatisfying(ResourceException.class, e -> assertThat(e.getCode()).isEqualTo(413));
+    }
+
+    @Test
+    public void shouldRejectMultipartBeforeConstructingThe129thPart() throws IOException {
+        Request multipart = multipartRequest("{\"uid\":\"alice\"}", new byte[] { 1, 2, 3 }, 129);
+        assertMultipartRejectedAfterParts(multipart, 128);
+    }
+
+    @Test
+    public void shouldAllowMultipartAtHeaderLineLimit() throws IOException {
+        // The JSON and attachment parts already have two headers each.
+        Request multipart = multipartRequest("{\"photo\":{\"$ref\":\"cid:profile#content\"}}",
+                new byte[] { 1, 2, 3 }, 2, "X-Test: value\r\n".repeat(1020));
+
+        assertThat(getJsonContent(multipart).get("photo").asString()).isEqualTo("AQID");
+    }
+
+    @Test
+    public void shouldCountHeaderLinesAcrossPartsBeforeConstructingTheNextPart() throws IOException {
+        // The first two parts use all 1024 lines. The third part adds just one.
+        Request multipart = multipartRequest("{\"uid\":\"alice\"}", new byte[0], 3, "X-Test: value\r\n".repeat(1020));
+
+        assertMultipartRejectedAfterParts(multipart, 2);
+    }
+
+    @Test
+    public void shouldCountContinuationLinesTowardsTheHeaderLimit() throws IOException {
+        String headers = "X-Test: value\r\n".repeat(1020) + " continued\r\n";
+        Request multipart = multipartRequest("{\"uid\":\"alice\"}", new byte[0], 2, headers);
+
+        assertMultipartRejectedAfterParts(multipart, 1);
+    }
+
+    private void assertMultipartRejectedAfterParts(Request multipart, int expectedParts) {
+        AtomicInteger constructedParts = new AtomicInteger();
+        assertThatThrownBy(() -> parseJsonBody(multipart, false, stream -> {
+            constructedParts.incrementAndGet();
+            return new MimeBodyPart(stream);
+        })).isInstanceOfSatisfying(ResourceException.class, e -> assertThat(e.getCode()).isEqualTo(413));
+        assertThat(constructedParts.get()).isEqualTo(expectedParts);
+    }
+
+    @Test
     public void shouldRejectResolvedContentAboveSizeLimit() throws IOException {
         Request multipart = multipartRequest("{\"photo\":{\"$ref\":\"cid:profile#content\"}}",
                 new byte[6 * 1024 * 1024 + 1]);
@@ -278,14 +335,29 @@ public class HttpUtilsTest {
     }
 
     private Request multipartRequest(String json, byte[] content) throws IOException {
+        return multipartRequest(json, content, 2);
+    }
+
+    private Request multipartRequest(String json, byte[] content, int partCount) throws IOException {
+        return multipartRequest(json, content, partCount, "");
+    }
+
+    private Request multipartRequest(String json, byte[] content, int partCount, String extraAttachmentHeaders)
+            throws IOException {
         String boundary = "attachment-boundary";
         String introduction = "--" + boundary + "\r\nContent-Type: application/json\r\n"
                 + "Content-Disposition: form-data; name=\"json\"\r\n\r\n"
                 + json + "\r\n--" + boundary + "\r\nContent-Type: image/jpeg\r\n"
-                + "Content-Disposition: form-data; name=\"profile\"; filename=\"file.jpg\"\r\n\r\n";
+                + "Content-Disposition: form-data; name=\"profile\"; filename=\"file.jpg\"\r\n"
+                + extraAttachmentHeaders + "\r\n";
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         body.write(introduction.getBytes(StandardCharsets.US_ASCII));
         body.write(content);
+        for (int i = 2; i < partCount; i++) {
+            String formField = "\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"field"
+                    + i + "\"\r\n\r\nvalue";
+            body.write(formField.getBytes(StandardCharsets.US_ASCII));
+        }
         body.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.US_ASCII));
 
         Request multipart = newRequest();
