@@ -26,7 +26,7 @@
  * $Id: WindowsDesktopSSO.java,v 1.7 2009/07/28 19:40:45 beomsuk Exp $
  *
  * Portions Copyrighted 2011-2016 ForgeRock AS.
- * Portions copyright 2020-2026 3A Systems LLC.
+ * Portions Copyright 2020-2026 3A Systems, LLC.
  */
 
 package org.forgerock.jaspi.modules.iwa.wdsso;
@@ -48,6 +48,8 @@ import javax.security.auth.kerberos.KerberosPrincipal;
 import javax.security.auth.login.LoginContext;
 import javax.security.auth.login.LoginException;
 
+import org.forgerock.caf.authentication.api.MessageInfoContext;
+import org.forgerock.caf.authentication.framework.AuditTrail;
 import org.forgerock.http.protocol.Request;
 import org.forgerock.services.context.AttributesContext;
 import org.forgerock.services.context.Context;
@@ -56,17 +58,22 @@ import org.ietf.jgss.GSSContext;
 import org.ietf.jgss.GSSCredential;
 import org.ietf.jgss.GSSException;
 import org.ietf.jgss.GSSManager;
+import org.ietf.jgss.Oid;
 
 /**
  * Windows Desktop Single Sign On implementation, extracted from OpenAM.
  */
 public class WDSSO {
 
+    /** Optional list of permitted client realms, replacing the default service realm when nonempty. */
+    public static final String TRUSTED_KERBEROS_REALMS = "trustedKerberosRealms";
+    /** Whether to keep the realm even for local client names. */
+    public static final String RETURN_REALM = "returnRealm";
+
     private Principal userPrincipal = null;
     private Subject serviceSubject = null;
     private String servicePrincipalName = null;
     private String keyTabFile = null;
-    private boolean returnRealm = false;
 
     /**
      * Constructor.
@@ -102,7 +109,7 @@ public class WDSSO {
      * @return The result.
      * @throws Exception If an error occurred.
      */
-    public String process(Map<String, String> options, Context context, Request request) throws Exception {
+    public String process(Map<String, ?> options, Context context, Request request) throws Exception {
         // Check to see if the Rest Auth Endpoint has signified that IWA has failed.
         if (hasWDSSOFailed(context)) {
             throw new IllegalStateException("IWA already failed for this request");
@@ -123,10 +130,16 @@ public class WDSSO {
         }
 
         String principal = getServicePrincipalName(options);
-        String keytab = options.get("keytabFileName");
-        Subject subject = getServiceSubject(principal, keytab, null);
+        String keytab = (String) options.get("keytabFileName");
+        String client = authenticate(principal, keytab, kerberosToken);
+        if (context instanceof MessageInfoContext) {
+            ((MessageInfoContext) context).getRequestContextMap().put(AuditTrail.AUDIT_PRINCIPAL_KEY, client);
+        }
+        return getUserName(client, new KerberosPrincipal(principal).getRealm(), options);
+    }
 
-        // authenticate the user with the kerberos token
+    private String authenticate(String principal, String keytab, byte[] kerberosToken) throws Exception {
+        Subject subject = getServiceSubject(principal, keytab, null);
         try {
             return authenticateToken(subject, kerberosToken);
         } catch (PrivilegedActionException pe) {
@@ -176,7 +189,7 @@ public class WDSSO {
     private String authenticateToken(Subject subject, final byte[] kerberosToken) throws Exception {
         return Subject.doAs(subject, new PrivilegedExceptionAction<String>() {
             @Override
-            public String run() throws GSSException {
+            public String run() throws GSSException, LoginException {
                 GSSContext context = createGssContext();
                 Throwable failure = null;
                 try {
@@ -191,10 +204,11 @@ public class WDSSO {
                         throw new RuntimeException();
                     }
                     LOG.debug("IWA WDSSO: Context established");
-                    String username = getUserName(context.getSrcName().toString());
-                    LOG.debug("IWA WDSSO: Found user! {}", username);
-                    return username;
-                } catch (GSSException | RuntimeException | Error e) {
+                    if (!new Oid(KERBEROS_V5_OID).equals(context.getMech())) {
+                        throw new LoginException("Expected a Kerberos V5 context");
+                    }
+                    return context.getSrcName().toString();
+                } catch (GSSException | LoginException | RuntimeException | Error e) {
                     failure = e;
                     throw e;
                 } finally {
@@ -244,15 +258,25 @@ public class WDSSO {
         keyTabFile = null;
     }
 
-    private String getUserName(String user) {
-        String userName = user;
-        if (!returnRealm) {
-            int index = user.indexOf("@");
-            if (index != -1) {
-                userName = user.substring(0, index);
-            }
+    private static String getUserName(String client, String serviceRealm, Map<String, ?> options)
+            throws LoginException {
+        // The Kerberos mechanism appends @realm even when the last component ends in a literal backslash.
+        // Earlier @ characters must be escaped. Never infer a missing realm from the JVM default.
+        int separator = client.lastIndexOf('@');
+        int unescaped = realmSeparator(client);
+        if (separator <= 0 || separator == client.length() - 1 || (unescaped >= 0 && unescaped != separator)) {
+            throw new LoginException("Invalid IWA client principal");
         }
-        return userName;
+        String clientRealm = client.substring(separator + 1);
+        boolean local = serviceRealm.equals(clientRealm);
+        List<?> trusted = (List<?>) options.get(TRUSTED_KERBEROS_REALMS);
+        boolean allowed = trusted == null || trusted.isEmpty() ? local : trusted.contains(clientRealm);
+        if (!allowed) {
+            throw new LoginException("Untrusted IWA client realm");
+        }
+
+        // A foreign principal must never share the short name of a local account.
+        return local && !Boolean.TRUE.equals(options.get(RETURN_REALM)) ? client.substring(0, separator) : client;
     }
 
     private static final byte[] SPNEGO_OID = {
@@ -357,19 +381,23 @@ public class WDSSO {
         return token;
     }
 
-    private static String getServicePrincipalName(Map<String, String> options) {
-        String principal = options.get("servicePrincipal");
+    private static int realmSeparator(String principal) {
+        int separator = principal.indexOf('@');
+        while (separator > 0 && principal.charAt(separator - 1) == '\\') {
+            separator = principal.indexOf('@', separator + 1);
+        }
+        return separator;
+    }
+
+    private static String getServicePrincipalName(Map<String, ?> options) {
+        String principal = (String) options.get("servicePrincipal");
         if (principal == null || principal.isEmpty() || "*".equals(principal)) {
             throw new IllegalArgumentException("A specific IWA service principal is required");
         }
-        int realmSeparator = principal.indexOf('@');
-        while (realmSeparator > 0 && principal.charAt(realmSeparator - 1) == '\\') {
-            realmSeparator = principal.indexOf('@', realmSeparator + 1);
-        }
-        if (realmSeparator >= 0) {
+        if (realmSeparator(principal) >= 0) {
             return principal;
         }
-        String realm = options.get("kerberosRealm");
+        String realm = (String) options.get("kerberosRealm");
         if (realm == null || realm.isEmpty()) {
             throw new IllegalArgumentException("An IWA Kerberos realm is required for an unqualified service principal");
         }

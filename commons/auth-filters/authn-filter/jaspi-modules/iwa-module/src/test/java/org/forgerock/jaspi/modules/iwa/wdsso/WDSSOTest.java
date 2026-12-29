@@ -37,6 +37,8 @@ import static org.testng.Assert.expectThrows;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutionException;
@@ -52,12 +54,16 @@ import javax.security.auth.kerberos.KeyTab;
 import javax.security.auth.login.Configuration;
 import javax.security.auth.login.LoginException;
 
+import org.forgerock.caf.authentication.api.MessageInfoContext;
+import org.forgerock.caf.authentication.framework.AuditTrail;
 import org.forgerock.http.protocol.Request;
 import org.forgerock.services.context.AttributesContext;
 import org.forgerock.services.context.RootContext;
 import org.ietf.jgss.GSSContext;
 import org.ietf.jgss.GSSException;
 import org.ietf.jgss.GSSName;
+import org.ietf.jgss.Oid;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class WDSSOTest {
@@ -123,6 +129,102 @@ public class WDSSOTest {
         assertEquals(process(wdsso, options, GSS_HEADER), "refreshed-user");
         assertEquals(process(wdsso, options, GSS_HEADER), "refreshed-user");
         verify(wdsso).serviceLogin(SERVICE_PRINCIPAL, "service.keytab");
+    }
+
+    @DataProvider
+    public Object[][] rejectedClients() {
+        return new Object[][] {
+            { "user@OTHER.COM" },
+            { "user@example.com" },
+            { "user" },
+            { "user@" },
+            { "@EXAMPLE.COM" },
+            { "user@OTHER.COM@EXAMPLE.COM" },
+            { "user\\@OTHER.COM" }
+        };
+    }
+
+    @Test(dataProvider = "rejectedClients")
+    public void requiresAnExplicitMatchingClientRealm(String client) throws Exception {
+        WDSSO wdsso = wdssoWithStubbedServiceLogin();
+        doReturn(establishedContext(client)).when(wdsso).createGssContext();
+
+        expectThrows(LoginException.class, () -> process(wdsso));
+    }
+
+    @Test
+    public void preservesTrailingBackslashInLocalKerberosName() throws Exception {
+        WDSSO wdsso = wdssoWithStubbedServiceLogin();
+        // OpenJDK appends the realm directly after the literal backslash in the last component.
+        String client = "operator\\@EXAMPLE.COM";
+        doReturn(establishedContext(client), establishedContext(client)).when(wdsso).createGssContext();
+
+        assertEquals(process(wdsso), "operator\\");
+        Map<String, Object> options = new HashMap<>(DEFAULT_OPTIONS);
+        options.put("returnRealm", true);
+        assertEquals(process(wdsso, options, GSS_HEADER), client);
+    }
+
+    @Test
+    public void requiresKerberosBeforeInterpretingTheClientName() throws Exception {
+        WDSSO wdsso = wdssoWithStubbedServiceLogin();
+        GSSContext context = establishedContext();
+        when(context.getMech()).thenReturn(new Oid("1.2.3"));
+        doReturn(context).when(wdsso).createGssContext();
+
+        expectThrows(LoginException.class, () -> process(wdsso));
+    }
+
+    @Test
+    public void checksTheClientRealmAfterCredentialRefresh() throws Exception {
+        WDSSO wdsso = wdssoWithStubbedServiceLogin();
+        doReturn(expiredContext(new GSSException(GSSException.CREDENTIALS_EXPIRED)),
+                establishedContext("user@OTHER.COM")).when(wdsso).createGssContext();
+
+        expectThrows(LoginException.class, () -> process(wdsso));
+    }
+
+    @Test
+    public void keepsTrustedForeignNamesQualifiedAndDoesNotCacheRealmPolicy() throws Exception {
+        WDSSO wdsso = wdssoWithStubbedServiceLogin();
+        doReturn(establishedContext("user@OTHER.COM"), establishedContext("user@OTHER.COM"),
+                establishedContext("user@OTHER.COM")).when(wdsso).createGssContext();
+        Map<String, Object> options = new HashMap<>(DEFAULT_OPTIONS);
+        options.put("trustedKerberosRealms", List.of("EXAMPLE.COM", "OTHER.COM"));
+        assertEquals(process(wdsso, options, GSS_HEADER), "user@OTHER.COM");
+
+        options.put("trustedKerberosRealms", List.of("EXAMPLE.COM"));
+        expectThrows(LoginException.class, () -> process(wdsso, options, GSS_HEADER));
+        options.put("trustedKerberosRealms", List.of());
+        expectThrows(LoginException.class, () -> process(wdsso, options, GSS_HEADER));
+    }
+
+    @Test
+    public void canRestrictClientsToOneExplicitRealmAndReturnQualifiedNames() throws Exception {
+        WDSSO wdsso = wdssoWithStubbedServiceLogin();
+        doReturn(establishedContext(), establishedContext()).when(wdsso).createGssContext();
+        Map<String, Object> options = new HashMap<>(DEFAULT_OPTIONS);
+        options.put("returnRealm", true);
+        assertEquals(process(wdsso, options, GSS_HEADER), "refreshed-user@EXAMPLE.COM");
+
+        options.put("trustedKerberosRealms", List.of("OTHER.COM"));
+        expectThrows(LoginException.class, () -> process(wdsso, options, GSS_HEADER));
+    }
+
+    @Test
+    public void auditsTheFullClientPrincipalBeforeLocalMappingOrRejection() throws Exception {
+        WDSSO wdsso = wdssoWithStubbedServiceLogin();
+        doReturn(establishedContext("user@EXAMPLE.COM"), establishedContext("user@OTHER.COM"))
+                .when(wdsso).createGssContext();
+        MessageInfoContext context = mock(MessageInfoContext.class);
+        when(context.asContext(AttributesContext.class)).thenReturn(new AttributesContext(new RootContext()));
+        Map<String, Object> audit = new HashMap<>();
+        when(context.getRequestContextMap()).thenReturn(audit);
+
+        assertEquals(wdsso.process(DEFAULT_OPTIONS, context, request(GSS_HEADER)), "user");
+        assertEquals(audit.get(AuditTrail.AUDIT_PRINCIPAL_KEY), "user@EXAMPLE.COM");
+        expectThrows(LoginException.class, () -> wdsso.process(DEFAULT_OPTIONS, context, request(GSS_HEADER)));
+        assertEquals(audit.get(AuditTrail.AUDIT_PRINCIPAL_KEY), "user@OTHER.COM");
     }
 
     @Test
@@ -246,10 +348,15 @@ public class WDSSOTest {
     }
 
     private static GSSContext establishedContext() throws GSSException {
+        return establishedContext("refreshed-user@EXAMPLE.COM");
+    }
+
+    private static GSSContext establishedContext(String client) throws GSSException {
         GSSName name = mock(GSSName.class);
-        when(name.toString()).thenReturn("refreshed-user@EXAMPLE.COM");
+        when(name.toString()).thenReturn(client);
         GSSContext context = mock(GSSContext.class);
         when(context.isEstablished()).thenReturn(true);
+        when(context.getMech()).thenReturn(new Oid("1.2.840.113554.1.2.2"));
         when(context.getSrcName()).thenReturn(name);
         return context;
     }
@@ -258,9 +365,13 @@ public class WDSSOTest {
         return process(wdsso, DEFAULT_OPTIONS, GSS_HEADER);
     }
 
-    private static String process(WDSSO wdsso, Map<String, String> options, byte[] token) throws Exception {
+    private static String process(WDSSO wdsso, Map<String, ?> options, byte[] token) throws Exception {
+        return wdsso.process(options, new AttributesContext(new RootContext()), request(token));
+    }
+
+    private static Request request(byte[] token) {
         Request request = new Request();
         request.getHeaders().put("Authorization", "Negotiate " + Base64.getEncoder().encodeToString(token));
-        return wdsso.process(options, new AttributesContext(new RootContext()), request);
+        return request;
     }
 }

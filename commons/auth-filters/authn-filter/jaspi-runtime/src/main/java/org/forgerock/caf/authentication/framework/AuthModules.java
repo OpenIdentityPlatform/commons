@@ -12,6 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2015 ForgeRock AS.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package org.forgerock.caf.authentication.framework;
@@ -357,6 +358,10 @@ final class AuthModules {
                                     failureReason = Collections.emptyMap();
                                 }
                                 auditTrail.auditFailure(moduleId, failureReason, moduleAuditInfo);
+                                // A fallback module shares the request, but needs its own audit entry.
+                                // Keep successful modules' metadata available to secureResponse.
+                                messageInfo.getRequestContextMap().remove(AUDIT_INFO_KEY);
+                                messageInfo.getRequestContextMap().remove(AUDIT_PRINCIPAL_KEY);
                             } else if (isFailure(authStatus) || isNull(authStatus)) {
                                 String message = "Invalid AuthStatus returned from validateRequest, "
                                         + asString(authStatus);

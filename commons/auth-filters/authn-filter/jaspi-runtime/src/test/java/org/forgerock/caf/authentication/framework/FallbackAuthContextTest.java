@@ -12,6 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2015-2016 ForgeRock AS.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package org.forgerock.caf.authentication.framework;
@@ -24,8 +25,10 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import javax.security.auth.Subject;
@@ -37,11 +40,15 @@ import org.forgerock.caf.authentication.api.AuthenticationException;
 import org.forgerock.caf.authentication.api.AuthenticationState;
 import org.forgerock.caf.authentication.api.MessageContext;
 import org.forgerock.caf.authentication.api.MessageInfoContext;
+import org.forgerock.http.protocol.Request;
+import org.forgerock.json.JsonValue;
+import org.forgerock.services.context.RootContext;
 import org.forgerock.util.promise.Promise;
 import org.forgerock.util.promise.Promises;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
 import org.slf4j.Logger;
+import org.testng.Assert;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
@@ -107,6 +114,55 @@ public class FallbackAuthContextTest {
                 });
 
         return context;
+    }
+
+    @DataProvider
+    public Object[][] fallbackPrincipals() {
+        return new Object[][] {
+            { null, "user@EXAMPLE.COM", true, "user" },
+            { null, "user@OTHER.COM", false, "user@OTHER.COM" },
+            { "first-user", null, false, "first-user" }
+        };
+    }
+
+    @Test(dataProvider = "fallbackPrincipals")
+    public void auditShouldKeepPrincipalsWithTheModuleThatIdentifiedThem(String firstPrincipal,
+            String secondPrincipal, boolean success, String expectedPrincipal) {
+        List<JsonValue> records = new ArrayList<>();
+        RootContext root = new RootContext();
+        AuditTrail trail = new AuditTrail(root, records::add, Map.of());
+        MessageContext context = new MessageContextImpl(root, new Request(), trail);
+        Map<String, Object> request = context.getRequestContextMap();
+        request.put(AuditTrail.AUDIT_TRAIL_KEY, trail);
+        if (firstPrincipal != null) {
+            request.put(AuditTrail.AUDIT_PRINCIPAL_KEY, firstPrincipal);
+        }
+        AsyncServerAuthModule first = mockAuthModule(Promises.newResultPromise(AuthStatus.SEND_FAILURE));
+        AsyncServerAuthModule second = mock(AsyncServerAuthModule.class);
+        given(second.validateRequest(eq(context), any(Subject.class), any(Subject.class))).willAnswer(call -> {
+            if (secondPrincipal != null) {
+                request.put(AuditTrail.AUDIT_PRINCIPAL_KEY, secondPrincipal);
+            }
+            if (success) {
+                Subject client = call.getArgument(1);
+                client.getPrincipals().add(() -> "user");
+                return Promises.newResultPromise(AuthStatus.SUCCESS);
+            }
+            return Promises.newExceptionPromise(new AuthenticationException("Rejected"));
+        });
+
+        Promise<AuthStatus, AuthenticationException> result = AuthContexts.withAuditing(
+                createFallbackAuthContext(first, second)).validateRequest(context, new Subject(), new Subject());
+
+        if (success) {
+            assertThat(result).succeeded().withObject().isEqualTo(AuthStatus.SUCCESS);
+        } else {
+            assertThat(result).failedWithException().hasMessage("Rejected");
+        }
+        JsonValue entries = records.get(0).get("entries");
+        Assert.assertEquals(entries.get(0).get("info").get(AuditTrail.AUDIT_PRINCIPAL_KEY).asString(), firstPrincipal);
+        Assert.assertEquals(entries.get(1).get("info").get(AuditTrail.AUDIT_PRINCIPAL_KEY).asString(), secondPrincipal);
+        Assert.assertEquals(records.get(0).get("principal").asList(), List.of(expectedPrincipal));
     }
 
     @Test

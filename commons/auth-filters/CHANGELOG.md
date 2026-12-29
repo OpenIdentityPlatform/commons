@@ -6,6 +6,25 @@
   OpenIdConnectModule `resolvers` entry, including entries that use `well-known` discovery.
   A missing, blank, or non-string value in any entry prevents the module from initializing.
 
+## IWA client realms
+
+By default, IWA accepts only clients from the realm in `servicePrincipal`.
+For an unqualified service principal, IWA uses `kerberosRealm`. Realm names
+are case-sensitive. Clients must present a realm even if the JVM has a default.
+
+For cross-realm sign-in, set `trustedKerberosRealms` to a JSON array of
+allowed client realms. A nonempty list replaces the default, so include
+the service realm if local users should still sign in. An empty list
+restores the default. Wildcards are unsupported.
+
+For example, with service realm `EXAMPLE.COM` and
+`"trustedKerberosRealms": ["EXAMPLE.COM", "PARTNER.COM"]`, IWA maps
+`alice@EXAMPLE.COM` to `alice` and keeps `alice@PARTNER.COM` intact.
+Configure account lookup to match the full names of external users.
+Set `"returnRealm": true` to keep full names for local users too.
+The IWA module's CAF audit entry always includes the full principal
+after Kerberos authentication, even when the realm check rejects it.
+
 ## IWA Kerberos and SPNEGO configuration
 
 IWA now uses keytab-backed acceptor credentials for inbound Kerberos and

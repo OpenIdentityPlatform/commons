@@ -12,7 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2013-2016 ForgeRock AS.
- * Portions Copyrighted 2026 3A Systems, LLC
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package org.forgerock.jaspi.modules.iwa;
@@ -31,6 +31,7 @@ import java.security.Principal;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.forgerock.caf.authentication.api.AsyncServerAuthModule;
@@ -53,7 +54,7 @@ public class IWAModule implements AsyncServerAuthModule {
 
     private final WDSSO wdsso = new WDSSO();
     private CallbackHandler handler;
-    private Map options;
+    private Map<String, Object> options;
 
     @Override
     public String getModuleId() {
@@ -66,6 +67,15 @@ public class IWAModule implements AsyncServerAuthModule {
     @Override
     public Promise<Void, AuthenticationException> initialize(MessagePolicy requestPolicy, MessagePolicy responsePolicy,
             CallbackHandler handler, Map<String, Object> options) {
+        Object realms = options.getOrDefault(WDSSO.TRUSTED_KERBEROS_REALMS, List.of());
+        if (!(realms instanceof List<?>) || ((List<?>) realms).stream().anyMatch(realm ->
+                !(realm instanceof String) || ((String) realm).isBlank() || "*".equals(realm))) {
+            return newExceptionPromise(new AuthenticationException(
+                    "trustedKerberosRealms must be a list of explicit Kerberos realm names"));
+        }
+        if (!(options.getOrDefault(WDSSO.RETURN_REALM, false) instanceof Boolean)) {
+            return newExceptionPromise(new AuthenticationException("returnRealm must be a boolean"));
+        }
         this.handler = handler;
         this.options = options;
         return newResultPromise(null);
