@@ -12,19 +12,21 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2015 ForgeRock AS.
- * Portions copyright 2024 3A Systems LLC.
+ * Portions Copyright 2024-2026 3A Systems, LLC.
  */
 
 package org.forgerock.selfservice.stages.email;
 
+import static org.apache.commons.lang3.StringUtils.isBlank;
 import static org.apache.commons.lang3.StringUtils.isEmpty;
 import static org.forgerock.json.JsonValue.field;
 import static org.forgerock.json.JsonValue.json;
 import static org.forgerock.json.JsonValue.object;
 import static org.forgerock.selfservice.core.ServiceUtils.INITIAL_TAG;
 import static org.forgerock.selfservice.stages.CommonStateFields.EMAIL_FIELD;
-import static org.forgerock.selfservice.stages.CommonStateFields.USER_FIELD;
 import static org.forgerock.selfservice.stages.CommonStateFields.QUERYSTRING_PARAMS_FIELD;
+import static org.forgerock.selfservice.stages.CommonStateFields.USER_FIELD;
+import static org.forgerock.selfservice.stages.CommonStateFields.USER_ID_FIELD;
 import static org.forgerock.selfservice.stages.utils.LocaleUtils.getTranslationFromLocaleMap;
 
 import org.forgerock.http.MutableUri;
@@ -55,8 +57,8 @@ import java.util.Hashtable;
 import java.util.UUID;
 
 /**
- * Having retrieved the email address from the context or in response to the initial requirements, verifies the
- * validity of the email address with the user who submitted the requirements via an email flow.
+ * Verifies control of an email address. Registration may collect an address from the user.
+ * Once an account has been identified, verification must use its address on record.
  *
  * @since 0.1.0
  */
@@ -83,7 +85,8 @@ public final class VerifyEmailAccountStage implements ProgressStage<VerifyEmailA
     }
 
     @Override
-    public JsonValue gatherInitialRequirements(ProcessContext context, VerifyEmailAccountConfig config) {
+    public JsonValue gatherInitialRequirements(ProcessContext context, VerifyEmailAccountConfig config)
+            throws BadRequestException {
         Reject.ifNull(config.getEmailServiceUrl(), "Email service url should be configured");
         Reject.ifNull(config.getMessageTranslations(), "Email message should be configured");
         Reject.ifNull(config.getSubjectTranslations(), "Email subject should be configured");
@@ -91,6 +94,7 @@ public final class VerifyEmailAccountStage implements ProgressStage<VerifyEmailA
         Reject.ifNull(config.getVerificationLinkToken(), "Verification link token should be configured");
         Reject.ifNull(config.getIdentityEmailField(), "Identity email field should be configured");
 
+        requireRecoveryEmail(context);
         if (context.containsState(EMAIL_FIELD) && context.containsState(REQUIREMENT_KEY_QUERYSTRING_PARAMS)) {
             return RequirementsBuilder
                     .newEmptyRequirements();
@@ -115,6 +119,7 @@ public final class VerifyEmailAccountStage implements ProgressStage<VerifyEmailA
 
     @Override
     public StageResponse advance(ProcessContext context, VerifyEmailAccountConfig config) throws ResourceException {
+        requireRecoveryEmail(context);
         switch (context.getStageTag()) {
         case INITIAL_TAG:
             return sendEmail(context, config);
@@ -123,6 +128,16 @@ public final class VerifyEmailAccountStage implements ProgressStage<VerifyEmailA
         }
 
         throw new IllegalStageTagException(context.getStageTag());
+    }
+
+    private static void requireRecoveryEmail(ProcessContext context) throws BadRequestException {
+        if (context.containsState(USER_ID_FIELD)) {
+            JsonValue email = context.getState(EMAIL_FIELD);
+            if (email == null || !email.isString() || isBlank(email.asString())) {
+                // Match UserQueryStage's response for an unknown account.
+                throw new BadRequestException("Unable to find account");
+            }
+        }
     }
 
     private StageResponse sendEmail(ProcessContext context, final VerifyEmailAccountConfig config)
