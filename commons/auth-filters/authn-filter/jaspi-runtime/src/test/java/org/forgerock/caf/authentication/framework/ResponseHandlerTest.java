@@ -12,6 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2014-2015 ForgeRock AS.
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package org.forgerock.caf.authentication.framework;
@@ -34,7 +35,9 @@ import com.google.common.net.MediaType;
 import org.forgerock.http.header.ContentTypeHeader;
 import org.forgerock.http.protocol.Request;
 import org.forgerock.http.protocol.Response;
+import org.forgerock.http.protocol.Status;
 import org.forgerock.json.resource.ResourceException;
+import org.forgerock.services.context.RootContext;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
@@ -136,8 +139,26 @@ public class ResponseHandlerTest {
         assertThat(detailEntry).contains(Collections.<String, Object>singletonMap("DETAIL_KEY", "DETAIL_VALUE"));
     }
 
+    @Test
+    public void malformedAcceptShouldPreserveAuthenticationFailure() {
+        Request request = new Request();
+        request.getHeaders().put("Accept", "invalid, application/xml");
+        RootContext root = new RootContext();
+        AuditTrail trail = new AuditTrail(root, event -> { }, Map.of());
+        MessageContext context = new MessageContextImpl(root, request, trail);
+
+        handler.handle(context, new AuthenticationFailedException());
+
+        Response response = context.getResponse();
+        assertThat(response.getStatus()).isEqualTo(Status.UNAUTHORIZED);
+        assertThat(response.getHeaders().getFirst(ContentTypeHeader.NAME)).isEqualTo(APPLICATION_JSON);
+    }
+
     @DataProvider(name = "content-types")
     public static Object[][] contentTypes() {
+        String prefix = "application/xml;note=";
+        String atLengthLimit = prefix + "x".repeat(8192 - prefix.length());
+        String atRangeLimit = "application/json;q=0.5,".repeat(63) + APPLICATION_XML;
         return new Object[][] {
             { APPLICATION_XML, APPLICATION_XML },
             { "application/svg+xml", APPLICATION_JSON },
@@ -148,6 +169,16 @@ public class ResponseHandlerTest {
             { "application/json; q=0.9, application/xml; q=0.8", APPLICATION_JSON },
             { "*/*; q=1.0, application/json; q=0.6, application/xml; q=0.8", APPLICATION_JSON },
             { "*/*; q=1.0, application/json; q=0.6, application/xml; q=1.0", APPLICATION_XML },
+            { "text/plain;note=\"a,b\";q=0.5, application/xml;note=\"c\\\",d\", text/html;q=0.1", APPLICATION_XML },
+            { "application/xml, invalid, text/plain", APPLICATION_JSON },
+            { "application/xml;q=bad, text/plain", APPLICATION_JSON },
+            { "application/xml, invalid", APPLICATION_JSON },
+            { atLengthLimit, APPLICATION_XML },
+            { atLengthLimit + "x", APPLICATION_JSON },
+            { atRangeLimit, APPLICATION_XML },
+            { atRangeLimit + ";note=\"a,b\"", APPLICATION_XML },
+            { " , " + atRangeLimit, APPLICATION_XML },
+            { atRangeLimit + ",application/xml", APPLICATION_JSON },
             { null, APPLICATION_JSON }
         };
     }

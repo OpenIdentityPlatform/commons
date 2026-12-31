@@ -12,7 +12,7 @@
  * information: "Portions copyright [year] [name of copyright owner]".
  *
  * Copyright 2014-2016 ForgeRock AS.
- * Portions Copyrighted 2026 3A Systems, LLC
+ * Portions Copyright 2026 3A Systems, LLC.
  */
 
 package org.forgerock.caf.authentication.framework;
@@ -27,13 +27,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.SortedSet;
 import java.util.TreeSet;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import org.forgerock.caf.authentication.api.AuthenticationException;
 import org.forgerock.caf.authentication.api.MessageContext;
 import com.google.common.net.MediaType;
 import org.forgerock.http.header.ContentTypeHeader;
+import org.forgerock.http.header.HeaderUtil;
 import org.forgerock.http.protocol.Request;
 import org.forgerock.http.protocol.Response;
 import org.forgerock.http.protocol.Status;
@@ -49,7 +48,8 @@ import org.forgerock.json.resource.ResourceException;
  */
 class ResponseHandler {
 
-    private static final Pattern ACCEPT_HEADER = Pattern.compile("(?:(?:[^\",]*|(?:.*[^\\\\]\".*[^\\\\]\".*)))( *, *)");
+    private static final int MAX_ACCEPT_HEADER_LENGTH = 8192;
+    private static final int MAX_MEDIA_RANGES = 64;
     private static final MediaType WILDCARD = MediaType.parse("*/*");
     private static final String QUALITY_PARAMETER = "q";
 
@@ -86,7 +86,8 @@ class ResponseHandler {
      *
      * <p>The message's request {@code Accept} header preference is parsed, and the most suitable
      * {@code ResponseWriter} is selected. If no specific writer is found, or if the highest
-     * quality accepted content type is {@code \*\/\*}, then the default JSON writer is used.</p>
+     * quality accepted content type is {@code \*\/\*}, then the default JSON writer is used.
+     * Invalid headers and headers exceeding the length or media range limits also fall back to JSON.</p>
      *
      * @param context The {@code MessageContext} for the request.
      * @param exception The {@code AuthenticationException} to handle.
@@ -98,19 +99,20 @@ class ResponseHandler {
     }
 
     private ResponseWriter getResponseHandler(String acceptHeader) {
-        if (acceptHeader != null) {
-            SortedSet<MediaType> acceptedTypes = new TreeSet<>(ACCEPT_QUALITY_COMPARATOR);
-            Matcher m = ACCEPT_HEADER.matcher(acceptHeader);
-            int lastGroup = 0;
-            while (m.find()) {
-                acceptedTypes.add(MediaType.parse(acceptHeader.substring(m.start(), m.start(1))));
-                lastGroup = m.end(1);
+        if (acceptHeader != null && acceptHeader.length() <= MAX_ACCEPT_HEADER_LENGTH) {
+            // Split in one pass, respecting quoted commas. Bound the work before parsing and sorting.
+            List<String> ranges = HeaderUtil.split(acceptHeader, ',');
+            if (ranges.size() > MAX_MEDIA_RANGES) {
+                return defaultHandler;
             }
 
+            SortedSet<MediaType> acceptedTypes = new TreeSet<>(ACCEPT_QUALITY_COMPARATOR);
             try {
-                acceptedTypes.add(MediaType.parse(acceptHeader.substring(lastGroup)));
+                for (String range : ranges) {
+                    acceptedTypes.add(MediaType.parse(range));
+                }
             } catch (IllegalArgumentException e) {
-                // The Accept header has invalid content, ignore, and just select the default handler
+                // A malformed media range or quality value must not mask the authentication failure.
                 return defaultHandler;
             }
 
