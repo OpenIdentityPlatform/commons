@@ -1,5 +1,6 @@
 /**
  * Copyright 2011-2012 Akiban Technologies, Inc.
+ * Portions Copyright 2026 3A Systems, LLC.
  * 
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,11 +20,18 @@ package com.persistit;
 import com.persistit.util.ThreadSequencer;
 import org.junit.Test;
 
+import static com.persistit.util.SequencerConstants.COMMIT_FLUSH_A;
+import static com.persistit.util.SequencerConstants.COMMIT_FLUSH_B;
+import static com.persistit.util.SequencerConstants.COMMIT_FLUSH_C;
 import static com.persistit.util.SequencerConstants.COMMIT_FLUSH_SCHEDULE;
 import static com.persistit.util.ThreadSequencer.addSchedules;
+import static com.persistit.util.ThreadSequencer.array;
+import static com.persistit.util.ThreadSequencer.describeHistory;
 import static com.persistit.util.ThreadSequencer.disableSequencer;
 import static com.persistit.util.ThreadSequencer.enableSequencer;
-import static com.persistit.util.ThreadSequencer.sequencerHistory;
+import static com.persistit.util.ThreadSequencer.historyMeetsPartialOrdering;
+import static com.persistit.util.ThreadSequencer.out;
+import static com.persistit.util.ThreadSequencer.rawSequenceHistoryCopy;
 import static org.junit.Assert.assertTrue;
 
 public class Bug937877Test extends PersistitUnitTestCase {
@@ -64,12 +72,16 @@ public class Bug937877Test extends PersistitUnitTestCase {
         txn.commit();
         txn.end();
 
-        final String history = sequencerHistory();
+        final int[] history = rawSequenceHistoryCopy();
         disableSequencer();
 
         // prevents spurious "MissingThreadException" from background thread
         thread.join();
 
-        assertTrue(history.startsWith("+COMMIT_FLUSH_A,+COMMIT_FLUSH_B,-COMMIT_FLUSH_A,+COMMIT_FLUSH_C"));
+        // Either thread can arrive first. Checkpoint must wait at B while commit
+        // assigns its timestamp between leaving A and entering C.
+        assertTrue("Unexpected commit/checkpoint history " + describeHistory(history),
+                historyMeetsPartialOrdering(history, array(COMMIT_FLUSH_A, COMMIT_FLUSH_B),
+                        array(out(COMMIT_FLUSH_A)), array(COMMIT_FLUSH_C)));
     }
 }
